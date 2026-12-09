@@ -1,0 +1,489 @@
+<!DOCTYPE html>
+<!--
+  =====================================================================
+   Station sol du CubeSat — page web à ouvrir dans Bluefy sur iPhone
+  ---------------------------------------------------------------------
+   Safari ne sait pas parler Bluetooth à une page web. Bluefy (App Store,
+   gratuit) est un navigateur qui ajoute l'API « Web Bluetooth ».
+   La page doit être servie en HTTPS : la publier sur GitHub Pages.
+
+   Ce que fait la page :
+     - se connecte au CubeSat (bouton « Connecter ») ;
+     - reçoit la télémétrie 2 fois par seconde et l'affiche ;
+     - envoie des commandes (déployer, replier, sortir du safe mode...) ;
+     - lit et traduit le journal des événements.
+
+   La sécurité est du côté du CubeSat : cette page ne contient AUCUN
+   secret. Au premier accès, iOS affiche sa fenêtre « Demande de
+   jumelage Bluetooth » : il faut saisir le code affiché sur l'écran du
+   CubeSat (fenêtre ouverte par un appui court sur BOOT).
+
+   Mode simulation : le bouton « Simulation » fait tourner un faux
+   CubeSat dans la page, pour tester l'interface sans matériel, dans
+   n'importe quel navigateur.
+
+   Tout le format des données (UUID, octets de la télémétrie, codes des
+   commandes et des événements) DOIT correspondre au firmware : voir
+   config.h, liaison.h et journal.h.
+  =====================================================================
+-->
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Station sol CubeSat</title>
+<style>
+  :root {
+    --fond: #0b1020; --carte: #141b31; --bord: #26304f; --texte: #e6ebff; --doux: #8e9bc7;
+    --vert: #3ddc97; --rouge: #ff5d6c; --jaune: #ffc857; --bleu: #5aa9ff;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, system-ui, sans-serif; background: var(--fond); color: var(--texte);
+         padding: max(12px, env(safe-area-inset-top)) 12px 24px; }
+  h1 { font-size: 20px; margin: 4px 0 12px; display: flex; align-items: center; gap: 8px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--doux); margin: 0 0 10px; }
+  .carte { background: var(--carte); border: 1px solid var(--bord); border-radius: 14px; padding: 14px; margin-bottom: 12px; }
+  .ligne { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  button { font: inherit; font-size: 15px; border: 1px solid var(--bord); background: #1d2747; color: var(--texte);
+           border-radius: 10px; padding: 10px 14px; cursor: pointer; }
+  button.principal { background: var(--bleu); color: #04122a; border-color: var(--bleu); font-weight: 600; }
+  button.danger { border-color: var(--rouge); color: var(--rouge); }
+  button:disabled { opacity: .4; cursor: default; }
+  .pastille { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 13px; font-weight: 600; }
+  .grille { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  .val { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .lib { font-size: 12px; color: var(--doux); }
+  canvas { width: 100%; max-width: 320px; display: block; margin: 0 auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  td { padding: 6px 4px; border-top: 1px solid var(--bord); vertical-align: top; }
+  .alerte { color: var(--rouge); }
+  #etatLiaison { font-size: 13px; color: var(--doux); }
+  #messages { font-size: 13px; color: var(--jaune); min-height: 18px; margin-top: 8px; }
+  .barre { height: 8px; background: #0d1430; border-radius: 4px; overflow: hidden; margin-top: 4px; }
+  .barre > div { height: 100%; background: var(--jaune); width: 0%; transition: width .3s; }
+</style>
+</head>
+<body>
+
+<h1>🛰️ Station sol <span id="badgeMode" class="pastille" style="background:#26304f">hors ligne</span></h1>
+
+<!-- Connexion -->
+<div class="carte">
+  <div class="ligne">
+    <button id="btnConnecter" class="principal">Connecter</button>
+    <button id="btnSimulation">Simulation</button>
+    <button id="btnDeconnecter" disabled>Déconnecter</button>
+  </div>
+  <div id="etatLiaison">Pas de connexion.</div>
+  <div id="messages"></div>
+</div>
+
+<!-- Attitude -->
+<div class="carte">
+  <h2>Attitude</h2>
+  <canvas id="horizon" width="320" height="200"></canvas>
+  <div class="grille" style="margin-top:10px">
+    <div><div class="lib">Roulis</div><div class="val" id="roulis">–</div></div>
+    <div><div class="lib">Tangage</div><div class="val" id="tangage">–</div></div>
+  </div>
+</div>
+
+<!-- Panneaux -->
+<div class="carte">
+  <h2>Panneaux solaires</h2>
+  <div class="grille">
+    <div>
+      <div class="lib">Panneau 1 (gauche)</div>
+      <div class="val" id="servo0">–</div>
+      <div class="lib" id="lux0">–</div>
+      <div class="barre"><div id="barre0"></div></div>
+    </div>
+    <div>
+      <div class="lib">Panneau 2 (avant)</div>
+      <div class="val" id="servo1">–</div>
+      <div class="lib" id="lux1">–</div>
+      <div class="barre"><div id="barre1"></div></div>
+    </div>
+  </div>
+  <div class="lib" style="margin-top:10px">Pointage : <b id="pointage">–</b></div>
+</div>
+
+<!-- Santé -->
+<div class="carte">
+  <h2>Santé</h2>
+  <div class="grille">
+    <div><div class="lib">Batterie</div><div class="val" id="vbat">–</div></div>
+    <div><div class="lib">Boîtier</div><div class="val" id="couvercle">–</div></div>
+    <div><div class="lib">Démarrages</div><div class="val" id="demarrages">–</div></div>
+    <div><div class="lib">Depuis le démarrage</div><div class="val" id="uptime">–</div></div>
+  </div>
+  <div class="lib alerte" id="causes" style="margin-top:8px"></div>
+</div>
+
+<!-- Commandes -->
+<div class="carte">
+  <h2>Télécommandes</h2>
+  <div class="ligne">
+    <button data-cmd="1">Déployer</button>
+    <button data-cmd="2">Replier</button>
+    <button data-cmd="5">Nouveau balayage</button>
+    <button data-cmd="4" data-param="0">Mode lumière</button>
+    <button data-cmd="4" data-param="1">Soleil virtuel</button>
+    <button data-cmd="3" class="danger">Sortir du safe mode</button>
+  </div>
+  <div class="lib" style="margin-top:8px">Compteur anti-rejeu : prochaine commande n° <b id="compteur">–</b></div>
+</div>
+
+<!-- Journal -->
+<div class="carte">
+  <div class="ligne" style="justify-content:space-between">
+    <h2 style="margin:0">Journal du CubeSat</h2>
+    <button id="btnJournal">Lire le journal</button>
+  </div>
+  <table id="journal"><tr><td class="lib">Pas encore lu.</td></tr></table>
+</div>
+
+<script>
+// =====================================================================
+//  1) Constantes partagées avec le firmware (config.h, liaison.h)
+// =====================================================================
+const UUID_SERVICE    = "c178b83b-1c79-453b-98c0-b962552136d4";
+const UUID_TELEMETRIE = "18c0d646-934a-4259-bf4a-9c1dd7317164";
+const UUID_COMMANDE   = "e7984ffd-ae08-4fde-891f-b31027903f93";
+const UUID_JOURNAL    = "d43ff9c1-1147-4182-9ba2-d22b8d992181";
+
+const MODES = ["DÉMARRAGE", "DÉPLOIEMENT", "NOMINAL", "REPLIÉ", "SAFE MODE"];
+const COULEURS_MODES = ["#8e9bc7", "#5aa9ff", "#3ddc97", "#ffc857", "#ff5d6c"];
+
+// Drapeaux Cause:: (etat.h)
+const CAUSES = { 1: "rotation incontrôlée", 2: "batterie faible", 4: "boîtier ouvert", 8: "tension anormale", 16: "redémarrage après plantage" };
+
+// Codes Evt:: (journal.h) et leur traduction.
+const EVENEMENTS = {
+  1: "Démarrage", 2: "Déploiement terminé", 3: "Entrée en safe mode", 4: "Sortie du safe mode",
+  5: "Boîtier ouvert", 6: "Boîtier refermé", 7: "Fenêtre d'appairage ouverte", 8: "Appairage réussi",
+  9: "Appairage refusé", 10: "Commande exécutée", 11: "Commande refusée", 12: "Commande rejouée (bloquée)",
+  13: "Clés d'appairage effacées", 14: "Reset usine", 15: "Batterie faible", 16: "Tension anormale",
+  17: "Mode de pointage changé"
+};
+// Codes Cmd:: (liaison.h)
+const COMMANDES = { 1: "Déployer", 2: "Replier", 3: "Sortir du safe mode", 4: "Pointage", 5: "Balayage" };
+// Valeurs de esp_reset_reason() (ESP-IDF)
+const RESETS = { 0: "inconnue", 1: "mise sous tension", 2: "broche reset", 3: "logiciel", 4: "plantage",
+                 5: "watchdog", 6: "watchdog", 7: "watchdog", 8: "réveil", 9: "chute de tension", 10: "SDIO" };
+const REFUS_APPAIRAGE = { 1: "hors fenêtre", 2: "trop d'appareils", 3: "sans code" };
+
+// Petit raccourci pour trouver un élément de la page par son id.
+const $ = (id) => document.getElementById(id);
+
+// =====================================================================
+//  2) État de la station
+// =====================================================================
+let appareil = null;          // le CubeSat (objet BluetoothDevice)
+let chrTelemetrie = null, chrCommande = null, chrJournal = null;
+let simulation = null;        // faux CubeSat quand on est en mode simulation
+let derniereTelemetrie = null;
+
+// Compteur anti-rejeu : on garde le dernier utilisé dans le navigateur,
+// et on se recale sur celui annoncé par le CubeSat dans la télémétrie.
+function lireCompteurLocal() { try { return parseInt(localStorage.getItem("cubesat_compteur") || "0", 10); } catch { return 0; } }
+function ecrireCompteurLocal(v) { try { localStorage.setItem("cubesat_compteur", String(v)); } catch {} }
+function prochainCompteur() {
+  const cubesat = derniereTelemetrie ? derniereTelemetrie.dernierCompteur : 0;
+  return Math.max(lireCompteurLocal(), cubesat) + 1;
+}
+
+function message(texte) { $("messages").textContent = texte; }
+
+// =====================================================================
+//  3) Décodage de la télémétrie (24 octets, voir struct Telemetrie)
+// =====================================================================
+//  Un DataView lit des nombres dans un tableau d'octets. Le « true » final
+//  de chaque lecture signifie « little endian » : l'octet de poids faible
+//  vient en premier, comme dans la mémoire de l'ESP32.
+function decoderTelemetrie(dv) {
+  return {
+    version:        dv.getUint8(0),
+    mode:           dv.getUint8(1),
+    causesSafe:     dv.getUint8(2),
+    drapeaux:       dv.getUint8(3),
+    roulis:         dv.getInt16(4, true) / 10,
+    tangage:        dv.getInt16(6, true) / 10,
+    lux:            [dv.getUint16(8, true), dv.getUint16(10, true)],
+    servo:          [dv.getUint8(12), dv.getUint8(13)],
+    vbat:           dv.getUint16(14, true) / 1000,
+    demarrages:     dv.getUint16(16, true),
+    uptime:         dv.getUint32(18, true),
+    dernierCompteur:dv.getUint16(22, true),
+  };
+}
+
+// =====================================================================
+//  4) Affichage
+// =====================================================================
+function afficherTelemetrie(t) {
+  derniereTelemetrie = t;
+  const badge = $("badgeMode");
+  badge.textContent = MODES[t.mode] || "?";
+  badge.style.background = COULEURS_MODES[t.mode] || "#26304f";
+  badge.style.color = "#04122a";
+
+  $("roulis").textContent = t.roulis.toFixed(1) + "°";
+  $("tangage").textContent = t.tangage.toFixed(1) + "°";
+  dessinerHorizon(t.roulis, t.tangage);
+
+  const virtuelImpose = (t.drapeaux & 2) !== 0;
+  for (let i = 0; i < 2; i++) {
+    const suit = (t.drapeaux & (4 << i)) !== 0;
+    $("servo" + i).textContent = t.servo[i] + "°";
+    $("lux" + i).textContent = t.lux[i] + " lux" + (suit ? " · suit la lumière" : " · soleil virtuel");
+    // Barre de lumière sur une échelle logarithmique (1 à 10 000 lux).
+    const pct = Math.min(100, Math.max(0, Math.log10(Math.max(1, t.lux[i])) / 4 * 100));
+    $("barre" + i).style.width = pct + "%";
+  }
+  $("pointage").textContent = virtuelImpose ? "soleil virtuel (imposé)" : "suivi de la lumière";
+
+  $("vbat").textContent = t.vbat.toFixed(2) + " V";
+  $("couvercle").textContent = (t.drapeaux & 1) ? "OUVERT" : "fermé";
+  $("couvercle").className = "val" + ((t.drapeaux & 1) ? " alerte" : "");
+  $("demarrages").textContent = t.demarrages;
+  const h = Math.floor(t.uptime / 3600), m = Math.floor(t.uptime % 3600 / 60), s = t.uptime % 60;
+  $("uptime").textContent = (h ? h + " h " : "") + m + " min " + s + " s";
+
+  const causes = Object.entries(CAUSES).filter(([bit]) => t.causesSafe & bit).map(([, nom]) => nom);
+  $("causes").textContent = causes.length ? "Safe mode : " + causes.join(", ") : "";
+  $("compteur").textContent = prochainCompteur();
+}
+
+// Horizon artificiel : le ciel bleu et la terre brune tournent avec le
+// roulis et montent/descendent avec le tangage, comme dans un cockpit.
+function dessinerHorizon(roulis, tangage) {
+  const c = $("horizon"), g = c.getContext("2d");
+  const L = c.width, H = c.height;
+  g.save();
+  g.clearRect(0, 0, L, H);
+  g.translate(L / 2, H / 2);
+  g.rotate(-roulis * Math.PI / 180);
+  const decalage = tangage * 2;                 // 2 pixels par degré de tangage
+  g.fillStyle = "#2b6cb0"; g.fillRect(-L, -2 * H + decalage, 2 * L, 2 * H);   // ciel
+  g.fillStyle = "#7b4a24"; g.fillRect(-L, decalage, 2 * L, 2 * H);            // terre
+  g.strokeStyle = "#fff"; g.lineWidth = 2;
+  g.beginPath(); g.moveTo(-L, decalage); g.lineTo(L, decalage); g.stroke();
+  g.restore();
+  // Maquette fixe au centre (le CubeSat)
+  g.strokeStyle = "#ffc857"; g.lineWidth = 4;
+  g.beginPath(); g.moveTo(L / 2 - 60, H / 2); g.lineTo(L / 2 - 15, H / 2); g.moveTo(L / 2 + 15, H / 2); g.lineTo(L / 2 + 60, H / 2); g.stroke();
+  g.fillStyle = "#ffc857"; g.beginPath(); g.arc(L / 2, H / 2, 4, 0, 2 * Math.PI); g.fill();
+}
+
+// Journal : 1 octet « prochaine case » + 16 entrées de 8 octets.
+function afficherJournal(dv) {
+  const prochaine = dv.getUint8(0);
+  const lignes = [];
+  for (let k = 0; k < 16; k++) {
+    const i = (prochaine + k) % 16;           // de la plus ancienne à la plus récente
+    const o = 1 + i * 8;
+    const e = { boot: dv.getUint16(o, true), s: dv.getUint32(o + 2, true), code: dv.getUint8(o + 6), detail: dv.getUint8(o + 7) };
+    if (e.code === 0) continue;               // case vide
+    lignes.push(e);
+  }
+  lignes.reverse();                           // le plus récent en haut
+  const table = $("journal");
+  table.innerHTML = "";
+  if (!lignes.length) { table.innerHTML = '<tr><td class="lib">Journal vide.</td></tr>'; return; }
+  for (const e of lignes) {
+    const tr = document.createElement("tr");
+    const quand = document.createElement("td");
+    quand.className = "lib";
+    quand.textContent = "D" + e.boot + " · " + e.s + " s";
+    const quoi = document.createElement("td");
+    quoi.textContent = (EVENEMENTS[e.code] || "Événement " + e.code) + detailEvenement(e);
+    if ([3, 5, 9, 11, 12, 13, 15, 16].includes(e.code)) quoi.className = "alerte";
+    tr.append(quand, quoi);
+    table.append(tr);
+  }
+}
+
+function detailEvenement(e) {
+  switch (e.code) {
+    case 1:  return " (" + (RESETS[e.detail] || e.detail) + ")";
+    case 3:  return " : " + Object.entries(CAUSES).filter(([b]) => e.detail & b).map(([, n]) => n).join(", ");
+    case 9:  return " (" + (REFUS_APPAIRAGE[e.detail] || e.detail) + ")";
+    case 10: case 11: case 12: return " : " + (COMMANDES[e.detail] || e.detail);
+    case 16: return " (" + (e.detail / 10).toFixed(1) + " V)";
+    case 17: return e.detail ? " : soleil virtuel" : " : lumière";
+    default: return "";
+  }
+}
+
+// =====================================================================
+//  5) Connexion Bluetooth
+// =====================================================================
+async function connecter() {
+  if (!navigator.bluetooth) {
+    message("Ce navigateur ne gère pas le Bluetooth. Sur iPhone, ouvrir la page dans Bluefy (ou utiliser Simulation).");
+    return;
+  }
+  try {
+    arreterSimulation();
+    message("");
+    // Le navigateur affiche la liste des appareils qui annoncent NOTRE service.
+    appareil = await navigator.bluetooth.requestDevice({ filters: [{ services: [UUID_SERVICE] }] });
+    appareil.addEventListener("gattserverdisconnected", surDeconnexion);
+    $("etatLiaison").textContent = "Connexion à " + (appareil.name || "CubeSat") + "…";
+
+    const serveur = await appareil.gatt.connect();
+    const service = await serveur.getPrimaryService(UUID_SERVICE);
+    chrTelemetrie = await service.getCharacteristic(UUID_TELEMETRIE);
+    chrCommande   = await service.getCharacteristic(UUID_COMMANDE);
+    chrJournal    = await service.getCharacteristic(UUID_JOURNAL);
+
+    // Première lecture : si l'iPhone n'est pas encore appairé, c'est ICI
+    // qu'iOS affiche la fenêtre « Demande de jumelage Bluetooth ».
+    $("etatLiaison").textContent = "Appairage : saisir le code affiché sur le CubeSat si iOS le demande…";
+    afficherTelemetrie(decoderTelemetrie(await chrTelemetrie.readValue()));
+
+    // Abonnement aux notifications : le CubeSat pousse sa télémétrie.
+    chrTelemetrie.addEventListener("characteristicvaluechanged", (ev) => afficherTelemetrie(decoderTelemetrie(ev.target.value)));
+    await chrTelemetrie.startNotifications();
+
+    $("etatLiaison").textContent = "Connecté, liaison chiffrée.";
+    $("btnDeconnecter").disabled = false;
+  } catch (err) {
+    // Erreurs typiques : appairage refusé ou code faux (« Insufficient
+    // authentication »), fenêtre d'appairage fermée, CubeSat hors de portée.
+    $("etatLiaison").textContent = "Échec de la connexion.";
+    message(err.message + " — Si c'est un premier appairage : appui court sur BOOT, puis réessayer.");
+  }
+}
+
+function surDeconnexion() {
+  chrTelemetrie = chrCommande = chrJournal = null;
+  $("etatLiaison").textContent = "Déconnecté.";
+  $("btnDeconnecter").disabled = true;
+  $("badgeMode").textContent = "hors ligne";
+  $("badgeMode").style.background = "#26304f";
+  $("badgeMode").style.color = "";
+}
+
+function deconnecter() {
+  if (simulation) { arreterSimulation(); surDeconnexion(); return; }
+  if (appareil && appareil.gatt.connected) appareil.gatt.disconnect();
+}
+
+// =====================================================================
+//  6) Envoi d'une commande : [code][compteur sur 2 octets][paramètre]
+// =====================================================================
+async function envoyerCommande(code, parametre) {
+  const compteur = prochainCompteur();
+  const octets = new Uint8Array([code, compteur & 0xff, (compteur >> 8) & 0xff, parametre]);
+  try {
+    if (simulation) simulation.recevoir(octets);
+    else if (chrCommande) await chrCommande.writeValueWithResponse(octets);
+    else { message("Pas connecté."); return; }
+    ecrireCompteurLocal(compteur);
+    $("compteur").textContent = compteur + 1;
+    message("Commande « " + COMMANDES[code] + " » envoyée (n° " + compteur + "). Le résultat apparaît dans la télémétrie et le journal.");
+  } catch (err) {
+    message("Commande refusée par la liaison : " + err.message);
+  }
+}
+
+async function lireJournal() {
+  try {
+    if (simulation) afficherJournal(simulation.journal());
+    else if (chrJournal) afficherJournal(await chrJournal.readValue());
+    else message("Pas connecté.");
+  } catch (err) { message("Lecture du journal impossible : " + err.message); }
+}
+
+// =====================================================================
+//  7) Mode simulation : un faux CubeSat pour tester l'interface
+// =====================================================================
+//  Il produit des octets EXACTEMENT au format du vrai, pour que le même
+//  code de décodage serve dans les deux cas.
+function creerSimulation() {
+  const s = { mode: 0, causes: 0, pointage: 0, lux: [0, 0], servo: [0, 0], compteur: 0, t0: Date.now(), evts: [], minuterie: null };
+  const log = (code, detail = 0) => { s.evts.push({ code, detail, s: Math.floor((Date.now() - s.t0) / 1000) }); if (s.evts.length > 16) s.evts.shift(); };
+  log(1, 1);
+  setTimeout(() => { s.mode = 1; }, 1500);
+  setTimeout(() => { s.mode = 2; log(2); }, 3500);
+
+  s.telemetrie = () => {
+    const t = (Date.now() - s.t0) / 1000;
+    const roulis = 12 * Math.sin(t / 3), tangage = 7 * Math.sin(t / 4.3);
+    const cible = s.mode === 2 || s.mode === 1 ? 90 : 0;
+    for (let i = 0; i < 2; i++) {
+      const vise = s.mode === 2 ? Math.round(90 + 30 * Math.sin(t / 5 + i)) : cible;
+      s.servo[i] += Math.sign(vise - s.servo[i]) * Math.min(6, Math.abs(vise - s.servo[i]));
+      s.lux[i] = s.pointage ? 250 : Math.round(300 + 900 * Math.max(0, Math.cos((s.servo[i] - 90) / 40)));
+    }
+    const dv = new DataView(new ArrayBuffer(24));
+    dv.setUint8(0, 1); dv.setUint8(1, s.mode); dv.setUint8(2, s.causes);
+    dv.setUint8(3, (s.pointage ? 2 : 0) | (s.pointage ? 0 : 12));
+    dv.setInt16(4, Math.round(roulis * 10), true); dv.setInt16(6, Math.round(tangage * 10), true);
+    dv.setUint16(8, s.lux[0], true); dv.setUint16(10, s.lux[1], true);
+    dv.setUint8(12, s.servo[0]); dv.setUint8(13, s.servo[1]);
+    dv.setUint16(14, 3920, true); dv.setUint16(16, 7, true);
+    dv.setUint32(18, Math.floor(t), true); dv.setUint16(22, s.compteur, true);
+    return dv;
+  };
+
+  // Même logique de contrôle que le firmware : compteur, puis action.
+  s.recevoir = (octets) => {
+    const code = octets[0], compteur = octets[1] | (octets[2] << 8), param = octets[3];
+    if (compteur <= s.compteur) { log(12, code); return; }
+    s.compteur = compteur;
+    let ok = false;
+    if (code === 1 && s.mode === 3) { s.mode = 1; setTimeout(() => (s.mode = 2), 1500); ok = true; }
+    if (code === 2 && s.mode === 2) { s.mode = 3; ok = true; }
+    if (code === 3 && s.mode === 4) { s.causes = 0; log(4); s.mode = 1; setTimeout(() => (s.mode = 2), 1500); ok = true; }
+    if (code === 4) { s.pointage = param; log(17, param); ok = true; }
+    if (code === 5 && s.mode === 2) ok = true;
+    log(ok ? 10 : 11, code);
+  };
+
+  s.journal = () => {
+    const dv = new DataView(new ArrayBuffer(129));
+    dv.setUint8(0, s.evts.length % 16);
+    s.evts.forEach((e, i) => {
+      const o = 1 + i * 8;
+      dv.setUint16(o, 7, true); dv.setUint32(o + 2, e.s, true); dv.setUint8(o + 6, e.code); dv.setUint8(o + 7, e.detail);
+    });
+    return dv;
+  };
+
+  // Bouton caché pour tester le safe mode : toucher le badge du mode.
+  s.provoquerSafe = () => { s.mode = 4; s.causes = 1; log(3, 1); };
+  s.minuterie = setInterval(() => afficherTelemetrie(decoderTelemetrie(s.telemetrie())), 500);
+  return s;
+}
+
+function demarrerSimulation() {
+  deconnecter();
+  simulation = creerSimulation();
+  $("etatLiaison").textContent = "Simulation : faux CubeSat (toucher le badge du mode pour provoquer un safe mode).";
+  $("btnDeconnecter").disabled = false;
+}
+
+function arreterSimulation() {
+  if (!simulation) return;
+  clearInterval(simulation.minuterie);
+  simulation = null;
+}
+
+// =====================================================================
+//  8) Branchement des boutons
+// =====================================================================
+$("btnConnecter").onclick = connecter;
+$("btnSimulation").onclick = demarrerSimulation;
+$("btnDeconnecter").onclick = deconnecter;
+$("btnJournal").onclick = lireJournal;
+$("badgeMode").onclick = () => simulation && simulation.provoquerSafe();
+document.querySelectorAll("button[data-cmd]").forEach((b) => {
+  b.onclick = () => envoyerCommande(parseInt(b.dataset.cmd, 10), parseInt(b.dataset.param || "0", 10));
+});
+dessinerHorizon(0, 0);
+</script>
+</body>
+</html>
