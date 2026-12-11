@@ -351,9 +351,10 @@ async function connecter() {
     chrCommande   = await service.getCharacteristic(UUID_COMMANDE);
     chrJournal    = await service.getCharacteristic(UUID_JOURNAL);
 
-    // Première lecture : si l'iPhone n'est pas encore appairé, c'est ICI
-    // qu'iOS affiche la fenêtre « Demande de jumelage Bluetooth ».
-    $("etatLiaison").textContent = "Appairage : saisir le code affiché sur le CubeSat si iOS le demande…";
+    // Première lecture : c'est ICI qu'iOS affiche la fenêtre « Demande de
+    // jumelage Bluetooth ». Le CubeSat ne garde aucune clé (pas de
+    // bonding) : un code est demandé à CHAQUE connexion.
+    $("etatLiaison").textContent = "Appairage : saisir le code affiché sur le CubeSat (appui court sur BOOT pour l'obtenir)…";
     afficherTelemetrie(decoderTelemetrie(await chrTelemetrie.readValue()));
 
     // Abonnement aux notifications : le CubeSat pousse sa télémétrie.
@@ -366,7 +367,8 @@ async function connecter() {
     // Erreurs typiques : appairage refusé ou code faux (« Insufficient
     // authentication »), fenêtre d'appairage fermée, CubeSat hors de portée.
     $("etatLiaison").textContent = "Échec de la connexion.";
-    message(err.message + " — Si c'est un premier appairage : appui court sur BOOT, puis réessayer.");
+    message(err.message + " — Un code est demandé à chaque connexion : appui court sur BOOT, puis réessayer. " +
+            "Si iOS refuse sans demander de code : Réglages › Bluetooth › CubeSat › Oublier cet appareil.");
   }
 }
 
