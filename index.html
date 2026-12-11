@@ -235,8 +235,13 @@ function afficherTelemetrie(t) {
   const virtuelImpose = (t.drapeaux & 2) !== 0;
   for (let i = 0; i < 2; i++) {
     const suit = (t.drapeaux & (4 << i)) !== 0;
+    // Bits 5 et 6 : panneau 1 / 2 sans capteur de lumière (BH1750 absent au
+    // démarrage). Balayage et mode lumière sont alors refusés pour lui.
+    const sansCapteur = (t.drapeaux & (32 << i)) !== 0;
     $("servo" + i).textContent = t.servo[i] + "°";
-    $("lux" + i).textContent = t.lux[i] + " lux" + (suit ? " · suit la lumière" : " · soleil virtuel");
+    $("lux" + i).textContent = sansCapteur ? "capteur absent · soleil virtuel"
+                             : t.lux[i] + " lux" + (suit ? " · suit la lumière" : " · soleil virtuel");
+    $("lux" + i).className = "lib" + (sansCapteur ? " alerte" : "");
     // Barre de lumière sur une échelle logarithmique (1 à 10 000 lux).
     const pct = Math.min(100, Math.max(0, Math.log10(Math.max(1, t.lux[i])) / 4 * 100));
     $("barre" + i).style.width = pct + "%";
@@ -309,7 +314,15 @@ function detailEvenement(e) {
     case 1:  return " (" + (RESETS[e.detail] || e.detail) + ")";
     case 3:  return " : " + Object.entries(CAUSES).filter(([b]) => e.detail & b).map(([, n]) => n).join(", ");
     case 9:  return " (" + (REFUS_APPAIRAGE[e.detail] || e.detail) + ")";
-    case 10: case 11: case 12: return " : " + (COMMANDES[e.detail] || e.detail);
+    case 11:
+      // Bit 7 du détail : refus parce qu'un capteur de lumière manque.
+      // Bits 5 / 6 : panneau 1 / 2 concerné. Bits 0 à 4 : code de la commande.
+      if (e.detail & 0x80) {
+        const panneaux = [1, 2].filter(n => e.detail & (16 << n)).join(" et ");
+        return " : " + (COMMANDES[e.detail & 0x1f] || e.detail & 0x1f) + ", panneau " + panneaux + " (capteur absent)";
+      }
+      return " : " + (COMMANDES[e.detail] || e.detail);
+    case 10: case 12: return " : " + (COMMANDES[e.detail] || e.detail);
     case 16: return " (" + (e.detail / 10).toFixed(1) + " V)";
     case 17: return e.detail ? " : soleil virtuel" : " : lumière";
     default: return "";
